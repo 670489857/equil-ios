@@ -21,6 +21,18 @@ final class EquilBLEManager: NSObject {
     static let charUART     = CBUUID(string: "0000f001-0000-1000-8000-00805f9b34fb")
     static let cccd         = CBUUID(string: "00002902-0000-1000-8000-00805f9b34fb")
 
+    /// 厂商 SDK（com.microtechmd.library.PeripheralBLE）里还有第二套服务/特征：
+    ///   FFE0 / FFE1。SDK 在 onServicesDiscovered 里两套都遍历，先 F000 后 FFE0，
+    ///   后者的 `notifyState(2, isFrameEnable: true)` 说明 FFE1 才是真帧通道，
+    ///   只找到 F000 时它按 `isFrameEnable: false` 走进裸包模式。
+    /// AAPS 4.0 的 EquilBleTransportImpl 只认 F000/F001，所以有些固件（只
+    /// 广播 FFE0/FFE1 的那批）在 4.0 系客户端上会「连上但写不进去」。
+    static let serviceAlt   = CBUUID(string: "0000ffe0-0000-1000-8000-00805f9b34fb")
+    static let charUARTAlt  = CBUUID(string: "0000ffe1-0000-1000-8000-00805f9b34fb")
+
+    /// 命中的是哪一套：0 = F000/F001（AAPS 4.0 路径），1 = FFE0/FFE1（SDK 第二通道）。
+    private(set) var channel: Int = 0
+
     /// EQUIL_BLE_WRITE_TIME_OUT = 20 ms (EquilConst.kt)
     static let writeGapMs: UInt64 = 20
 
@@ -253,16 +265,30 @@ extension EquilBLEManager: CBCentralManagerDelegate {
 extension EquilBLEManager: CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
         if let error { log("didDiscoverServices error: \(error)"); return }
-        guard let svc = p.services?.first(where: { $0.uuid == EquilBLEManager.serviceRadio }) else {
-            log("SERVICE_RADIO not found"); return
+        // 两套服务都认：F000 优先（AAPS 4.0 已验证的路径），没有再退 FFE0。
+        if let svc = p.services?.first(where: { $0.uuid == EquilBLEManager.serviceRadio }) {
+            channel = 0
+            log("SERVICE_RADIO(F000) found")
+            p.discoverCharacteristics([EquilBLEManager.charUART], for: svc)
+            return
         }
-        p.discoverCharacteristics([EquilBLEManager.charUART], for: svc)
+        if let svc = p.services?.first(where: { $0.uuid == EquilBLEManager.serviceAlt }) {
+            channel = 1
+            log("SERVICE_ALT(FFE0) found — SDK 第二通道，按 FFE1 收发")
+            p.discoverCharacteristics([EquilBLEManager.charUARTAlt], for: svc)
+            return
+        }
+        let seen = (p.services ?? []).map { $0.uuid.uuidString }.joined(separator: ", ")
+        log("no Equil service on this peripheral; services = [\(seen)]")
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor svc: CBService, error: Error?) {
         if let error { log("didDiscoverCharacteristics error: \(error)"); return }
-        guard let ch = svc.characteristics?.first(where: { $0.uuid == EquilBLEManager.charUART }) else {
-            log("UART char not found"); return
+        let wanted = channel == 1 ? EquilBLEManager.charUARTAlt : EquilBLEManager.charUART
+        guard let ch = svc.characteristics?.first(where: { $0.uuid == wanted }) else {
+            let seen = (svc.characteristics ?? []).map { $0.uuid.uuidString }.joined(separator: ", ")
+            log("UART char not found in \(svc.uuid.uuidString); chars = [\(seen)]")
+            return
         }
         uartChar = ch
         log("UART char found; enabling notifications")

@@ -21,6 +21,7 @@ import UIKit
 enum Diagnostics {
 
     /// 生成诊断报告纯文本。不发任何网络请求，不离开设备。
+    @MainActor
     static func report(model: EquilControllerModel) -> String {
         let now = DateFormatter()
         now.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -58,6 +59,7 @@ enum Diagnostics {
     }
 
     /// 把报告写到临时目录，返回文件 URL（分享面板用 URL 才会保留 .txt 原名）。
+    @MainActor
     static func writeToTemporaryFile(model: EquilControllerModel) -> URL? {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"

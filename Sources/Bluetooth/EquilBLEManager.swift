@@ -32,6 +32,9 @@ final class EquilBLEManager: NSObject {
 
     /// 命中的是哪一套：0 = F000/F001（AAPS 4.0 路径），1 = FFE0/FFE1（SDK 第二通道）。
     private(set) var channel: Int = 0
+    /// 泵实际暴露的服务 / 特征（诊断导出用）。连上但找不到目标 UUID 时靠这个说话。
+    private(set) var discoveredServiceUUIDs: [String] = []
+    private(set) var discoveredCharacteristicUUIDs: [String] = []
 
     /// EQUIL_BLE_WRITE_TIME_OUT = 20 ms (EquilConst.kt)
     static let writeGapMs: UInt64 = 20
@@ -264,6 +267,7 @@ extension EquilBLEManager: CBCentralManagerDelegate {
 // MARK: - CBPeripheralDelegate
 extension EquilBLEManager: CBPeripheralDelegate {
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        discoveredServiceUUIDs = (p.services ?? []).map { $0.uuid.uuidString.uppercased() }
         if let error { log("didDiscoverServices error: \(error)"); return }
         // 两套服务都认：F000 优先（AAPS 4.0 已验证的路径），没有再退 FFE0。
         if let svc = p.services?.first(where: { $0.uuid == EquilBLEManager.serviceRadio }) {
@@ -284,6 +288,7 @@ extension EquilBLEManager: CBPeripheralDelegate {
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor svc: CBService, error: Error?) {
         if let error { log("didDiscoverCharacteristics error: \(error)"); return }
+        discoveredCharacteristicUUIDs = (svc.characteristics ?? []).map { $0.uuid.uuidString.uppercased() }
         let wanted = channel == 1 ? EquilBLEManager.charUARTAlt : EquilBLEManager.charUART
         guard let ch = svc.characteristics?.first(where: { $0.uuid == wanted }) else {
             let seen = (svc.characteristics ?? []).map { $0.uuid.uuidString }.joined(separator: ", ")

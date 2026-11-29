@@ -77,6 +77,19 @@ final class EquilControllerModel: ObservableObject {
 
     // MARK: UI state
     @Published var logLines: [String] = []
+    /// 泵暴露的 GATT 服务 / 特征（诊断导出用）。
+    @Published var gattServiceList: [String] = []
+    @Published var gattCharList: [String] = []
+    /// 0 = F000/F001，1 = FFE0/FFE1。-1 = 还没连过。
+    @Published var channelIndex: Int = -1
+
+    var channelLabel: String {
+        switch channelIndex {
+        case 0:  return "F000/F001（AAPS 4.0 路径）"
+        case 1:  return "FFE0/FFE1（厂商 SDK 第二通道）"
+        default: return "(未知)"
+        }
+    }
     @Published var btState: String = "未知"
     /// 6 位十六进制序列号。**不再由用户手输**——扫描到泵时从广播名解析
     /// （`Equil - A1B2C3` → `A1B2C3`），或用上次配对保存的值。
@@ -2410,7 +2423,10 @@ final class EquilControllerModel: ObservableObject {
                 guard connArmed else { return }   // 连接超时已触发
                 connArmed = false
                 connTimeout.cancel()
-                self.append("🔗 泵已就绪（notify 已启用）— 开始执行命令（\(kind)）")
+                self.channelIndex = self.ble.channel
+                self.gattServiceList = self.ble.discoveredServiceUUIDs
+                self.gattCharList = self.ble.discoveredCharacteristicUUIDs
+                self.append("🔗 泵已就绪（notify 已启用，通道 \(self.channelLabel)）— 开始执行命令（\(kind)）")
                 self.runner.run(command: cmd, timeout: timeout) { [weak self] outcome in
                     guard let self else { return }
                     if let completion {

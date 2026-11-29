@@ -38,6 +38,7 @@ struct SettingsView: View {
     @State private var tempDuration: String = "30"
 
     @State private var showBasalSheet = false
+    @State private var shareItems: [Any] = []
 
     @State private var extUnits: String = "1"
     @State private var extMinutes: String = "60"
@@ -72,6 +73,17 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
 
+                        // 连接排障的唯一出口：把版本、GATT、通道、BLE 原始 HEX 打包发出去。
+                        Button {
+                            if let url = Diagnostics.writeToTemporaryFile(model: model) {
+                                shareItems = [url]
+                            }
+                        } label: {
+                            Text("导出日志").font(.system(size: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+
                         Text(AppVersion.text)
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
@@ -84,6 +96,10 @@ struct SettingsView: View {
                 .padding(.bottom, 32)
             }
             .background(AapsUI.background)
+            .sheet(isPresented: Binding(get: { !shareItems.isEmpty },
+                                       set: { if !$0 { shareItems = [] } })) {
+                ActivityView(items: shareItems)
+            }
             .sheet(isPresented: $showBasalSheet) {
                 NavigationView {
                     BasalScheduleSheet(model: model)

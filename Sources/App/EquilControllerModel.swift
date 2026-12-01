@@ -114,6 +114,12 @@ final class EquilControllerModel: ObservableObject {
     /// 现在整批只持有一次 busy，中间不再亮回来。
     private var batchDepth = 0
 
+    /// 连续命令失败计数。泵对异常链路很敏感（半包、错帧会让它进忙态），
+    /// 失败后立刻重连重发是最容易把链路越搞越糟的做法，所以连错 3 次就强制歇 60 秒。
+    private var consecutiveFailures = 0
+    private var cooldownUntil: Date?
+    static let failureCooldown: TimeInterval = 60
+
     /// 结束一条命令时调用：批量期间交给最外层收尾。
     private func releaseBusy() {
         if batchDepth > 0 { return }
@@ -643,6 +649,14 @@ final class EquilControllerModel: ObservableObject {
             statusLine = "密码无效"
             return
         }
+        // 已配对时直接重配 = 用新密钥覆盖本机，而泵里可能还认旧的。
+        // 结果就是两边密钥对不上，之后谁也连不上（只能原厂 App 复位）。
+        if isPaired {
+            append("⛔ 本机已保存配对（SN \(serialNumber)）。直接重配会让泵里的旧密钥和本机新密钥对不上，请先「解绑」再配对")
+            statusLine = "请先解绑再重配"
+            pairingState = .failed("已配对，需先解绑")
+            return
+        }
         // 配对时顺带把「参数设置」里的阈值写进泵，避免配对完泵侧上限
         // 还是出厂的 25 U / 15 U/h，而 App 侧以为已经是自己的设置。
         let mb = pumpConfig.maxBolus
@@ -682,6 +696,20 @@ final class EquilControllerModel: ObservableObject {
                 self.pairingState = .failed(msg)
                 self.statusLine = "配对：失败 — \(msg)"
                 self.append("❌ 配对失败：\(msg)")
+                // 最危险的一种半成功：CmdPair 握手已经过了（泵里认了新密钥），
+                // 但第 3 步 CmdSettingSet 失败。此时若不落盘，泵绑着这台手机、
+                // 这台手机却不知道密钥 —— 之后既连不上也重配不了，只能原厂复位。
+                // 所以只要握手拿到过 device/password，就立刻保存。
+                let d = self.runner.pairedDevice ?? ""
+                let p = self.runner.pairedPassword ?? ""
+                if !d.isEmpty, !p.isEmpty {
+                    self.pairedDevice = d
+                    self.pairedPassword = p
+                    self.persistIdentity()
+                    self.append("⚠️ 配对握手已完成、后续设置步骤失败 — 已保存密钥（device=\(d.prefix(8))…）。可重试设置或直接解绑，不必重新配对")
+                    self.statusLine = "配对部分成功：密钥已保存，可重试设置"
+                    self.activateWatchdogAfterPairing()
+                }
             }
             // 不管配对最终成没成，第 1 步读到的固件版本都是真信息。
             // 「版本太低导致拒绝配对」这种情况尤其要让用户看见具体号，
@@ -1914,7 +1942,7 @@ final class EquilControllerModel: ObservableObject {
         append("=== 换储药器：推杆退回（CmdInsulinChange, 32000 步）===")
         let cmd = CmdInsulinChange(createTime: Int64(Date().timeIntervalSince1970 * 1000),
                                    equilDevice: pairedDevice, equilPassword: pairedPassword)
-        runCommandPerConnection(cmd, kind: "推杆退回") { [weak self] outcome in
+        runCommandPerConnection(cmd, kind: "推杆退回", bypassCooldown: true) { [weak self] outcome in
             guard let self else { return }
             self.handle(outcome, kind: "推杆退回")
             var ok = false
@@ -1981,7 +2009,7 @@ final class EquilControllerModel: ObservableObject {
         let cmd = CmdModelSet(mode: 2,
                               createTime: Int64(Date().timeIntervalSince1970 * 1000),
                               equilDevice: pairedDevice, equilPassword: pairedPassword)
-        runCommandPerConnection(cmd, kind: "解绑停止") { [weak self] outcome in
+        runCommandPerConnection(cmd, kind: "解绑停止", bypassCooldown: true) { [weak self] outcome in
             guard let self else { return }
             self.handle(outcome, kind: "解绑停止")
             // 第三步才是真正让泵解除绑定（CmdUnPair）。前两步失败也照发：
@@ -1997,9 +2025,11 @@ final class EquilControllerModel: ObservableObject {
     private func sendUnpairThenLocal(retracted: Bool, completion: ((Bool) -> Void)?) {
         let pwd = pairPassword.trimmingCharacters(in: .whitespaces).uppercased()
         guard !pwd.isEmpty else {
-            append("⚠️ 未保存配对密码（4 位）— 跳过泵端解绑，只清本机。下次配对请填密码，届时才能真正解绑")
-            unpairLocal(note: retracted ? "推杆已退回、泵已 STOP；未下发解绑，泵内仍保留配对"
-                                        : "泵未响应；未下发解绑，泵内仍保留配对")
+            // 没有配对密码就发不了解绑帧。此时**绝不能**清本机：
+            // 泵里还绑着旧的 device/password，本机一旦忘掉就再也连不上，
+            // 只能拿原厂 App 复位 —— 这正是用户最怕的「锁泵」。
+            append("⚠️ 未保存配对密码（4 位）— 无法下发解绑。已保留本机配对信息，补上密码后可重试")
+            statusLine = "解绑未执行：缺少配对密码"
             releaseBusy()
             completion?(retracted)
             return
@@ -2011,7 +2041,7 @@ final class EquilControllerModel: ObservableObject {
         let cmd = CmdUnPair(name: name,
                             password: pwd,
                             createTime: Int64(Date().timeIntervalSince1970 * 1000))
-        runCommandPerConnection(cmd, kind: "解绑配对", timeout: 30) { [weak self] outcome in
+        runCommandPerConnection(cmd, kind: "解绑配对", timeout: 30, bypassCooldown: true) { [weak self] outcome in
             guard let self else { return }
             switch outcome {
             case .success where cmd.cmdSuccess:
@@ -2019,12 +2049,12 @@ final class EquilControllerModel: ObservableObject {
                 self.unpairLocal(note: retracted ? "推杆已退回、泵已 STOP 并解除配对"
                                                 : "泵已解除配对（推杆未退回）")
             case .success:
-                self.append("⚠️ 泵未回确认帧 — 配对可能仍留在泵内，只清了本机")
-                self.unpairLocal(note: retracted ? "推杆已退回、泵已 STOP；解绑未获确认"
-                                                : "泵未确认解绑，只清了本机")
+                // 泵没回确认帧 = 它可能还绑着。保留本机 key，用户还能连回去重试。
+                self.append("⚠️ 泵未回确认帧 — 解绑未生效。已保留本机配对信息，可再试一次")
+                self.statusLine = "解绑未确认：本机配对已保留"
             case .failure(let msg):
-                self.append("❌ 解绑命令失败：\(msg) — 泵内配对可能仍存在，已清本机")
-                self.unpairLocal(note: "解绑命令失败（\(msg)），只清了本机")
+                self.append("❌ 解绑命令失败：\(msg) — 已保留本机配对信息，可重试")
+                self.statusLine = "解绑失败：本机配对已保留"
             }
             self.releaseBusy()
             completion?(retracted)
@@ -2391,7 +2421,16 @@ final class EquilControllerModel: ObservableObject {
     /// 这解决了大剂量超时问题（扫描/看门狗竞争 + 半就绪连接）。
     private func runCommandPerConnection(_ cmd: EquilCommandDriving, kind: String,
                                          timeout: TimeInterval = 30,
+                                         bypassCooldown: Bool = false,
                                          completion: ((EquilCommandRunner.Outcome) -> Void)? = nil) {
+        if !bypassCooldown, let until = cooldownUntil, Date() < until {
+            let left = Int(until.timeIntervalSinceNow) + 1
+            append("⏳ 冷却中，还剩 \(left) 秒 — 这次不连泵（连续失败后需要让链路静下来）")
+            statusLine = "冷却中：\(left) 秒后可重试"
+            releaseBusy()
+            completion?(.failure("冷却中（\(left) 秒）"))
+            return
+        }
         ble.pauseWatchdog()
         var connArmed = true
         // 连接超时保护：若新连接 15 秒内未建立，
@@ -2429,6 +2468,7 @@ final class EquilControllerModel: ObservableObject {
                 self.append("🔗 泵已就绪（notify 已启用，通道 \(self.channelLabel)）— 开始执行命令（\(kind)）")
                 self.runner.run(command: cmd, timeout: timeout) { [weak self] outcome in
                     guard let self else { return }
+                    self.noteOutcome(outcome, kind: kind)
                     if let completion {
                         Task { @MainActor in completion(outcome) }
                     } else {
@@ -2573,6 +2613,22 @@ final class EquilControllerModel: ObservableObject {
     }
 
     // MARK: Helpers
+    /// 每次命令结束时统计成败。成功清零，连续 3 次失败进入冷却。
+    private func noteOutcome(_ outcome: EquilCommandRunner.Outcome, kind: String) {
+        switch outcome {
+        case .success:
+            consecutiveFailures = 0
+            cooldownUntil = nil
+        case .failure:
+            consecutiveFailures += 1
+            if consecutiveFailures >= 3 {
+                cooldownUntil = Date().addingTimeInterval(Self.failureCooldown)
+                append("⏳ 连续 \(consecutiveFailures) 次命令失败 — 冷却 60 秒。此时反复重连只会让泵的链路更糟")
+                statusLine = "冷却 60 秒（连续失败 \(consecutiveFailures) 次）"
+            }
+        }
+    }
+
     private func handle(_ outcome: EquilCommandRunner.Outcome, kind: String) {
         releaseBusy()
         switch outcome {

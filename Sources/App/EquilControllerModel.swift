@@ -334,6 +334,19 @@ final class EquilControllerModel: ObservableObject {
     ///
     /// 严格按 AAPS：只有「本次扫描真的看到、并被用户点选」的泵才允许往下走。
     /// 从 UserDefaults 恢复的旧选择不算数——那台泵可能已经不在旁边了。
+    /// 切换「显示全部蓝牙设备（诊断用）」。正在扫描时立刻重启，
+    /// 否则过滤器只在下次扫描才生效，用户会以为开关没反应。
+    func setShowAllDevices(_ on: Bool) {
+        showAllDevices = on
+        persistIdentity()
+        append(on ? "🔎 诊断模式已打开：显示全部 BLE 设备（重启扫描）"
+                 : "🔎 诊断模式已关闭：只显示 Equil 泵（重启扫描）")
+        if scanning {
+            stopScan()
+            restartPairScan()
+        }
+    }
+
     func restartPairScan() {
         guard !busy else { return }
         selectedDevice = nil

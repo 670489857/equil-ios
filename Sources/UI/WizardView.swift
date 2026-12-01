@@ -262,27 +262,49 @@ struct WizardView: View {
 
     private var scanPickBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                if model.scanning {
-                    ProgressView().controlSize(.small)
-                    Text("正在收听广播…").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                        .foregroundStyle(.secondary)
-                    Text("扫描已停止").font(.footnote).foregroundStyle(.secondary)
+            // 诊断卡片：开关 + 停止扫描 + 扫描中。
+            // 扫不到泵时，用户要能立刻判断「是过滤条件挡掉了，还是附近真没有设备」。
+            VStack(spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { model.showAllDevices },
+                    set: { model.setShowAllDevices($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("显示全部蓝牙设备（诊断用）").font(.subheadline)
+                        Text("打开后附近的手环、耳机也会出现，只认 Equil 开头的名字")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                Spacer()
-                Button(model.scanning ? "停止" : "重新扫描") {
-                    model.scanning ? model.stopScan() : model.restartPairScan()
-                }
-                .font(.footnote)
+                .tint(.green)
                 .disabled(model.busy)
+
+                Button {
+                    model.scanning ? model.stopScan() : model.restartPairScan()
+                } label: {
+                    Text(model.scanning ? "停止扫描" : "重新扫描")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.busy)
+
+                Text(model.scanning ? "扫描中…" : "扫描已停止")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             if model.discovered.isEmpty {
                 Callout(text: model.scanning
-                        ? "还没有收到任何 Equil 泵的广播。把泵靠近手机、确认已装电池并开机、泵控制器 没有连着它。"
-                        : "没有发现泵。点「重新扫描」再试一次。",
+                        ? "列表为空。确认泵已开机，或打开上面的诊断开关看看附近有没有 BLE 设备。"
+                        : "没有发现泵。点「重新扫描」再试一次，或打开诊断开关排查。",
                         level: .warning)
             } else {
                 Text("点一下你要配对的泵")

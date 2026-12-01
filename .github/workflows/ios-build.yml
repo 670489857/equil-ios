@@ -7,7 +7,7 @@ on:
 
 jobs:
   ipa:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       BASE_VERSION: "3.1"
       APP_NAME: "科研泵3.1"

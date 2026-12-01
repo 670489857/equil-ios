@@ -2121,6 +2121,14 @@ final class EquilControllerModel: ObservableObject {
             append("⚠️ 基础率必须是 24 个整点值（当前 \(hourlyRates.count) 个）")
             return
         }
+        // 值域检查：负数或超上限会被编成越界的 16 位步进值，
+        // 泵要么拒绝、要么按自己的上限截断，两种都不是我们要的结果。
+        let ceiling = max(0.05, pumpConfig.maxBasal)
+        if let bad = hourlyRates.first(where: { !$0.isFinite || $0 < 0 || $0 > ceiling }) {
+            append(String(format: "⛔ 基础率超出范围：%.4f（允许 0…%.2f U/h）", bad, ceiling))
+            statusLine = "基础率超范围"
+            return
+        }
         busy = true
         statusLine = "写入基础率…"
         append("=== 写入基础率（CmdBasalSet）===")
@@ -2638,6 +2646,11 @@ final class EquilControllerModel: ObservableObject {
     }
 
     private func noteOutcome(_ outcome: EquilCommandRunner.Outcome, kind: String) {
+        // 命令结束（无论成败）都不能让上一轮的残包留在 BLE 队列里。
+        ble.cancelOutgoing()
+        if watchdogOn, case .success = outcome {
+            ble.resumeWatchdog()
+        }
         switch outcome {
         case .success:
             consecutiveFailures = 0

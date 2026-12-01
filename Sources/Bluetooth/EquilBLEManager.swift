@@ -187,6 +187,20 @@ final class EquilBLEManager: NSObject {
         }
     }
 
+    /// 丢弃还没发出去的包。命令超时/被拒之后，BLE 队列里可能还躺着上一轮的半截帧；
+    /// 若不清掉，下一次 didWriteValueFor 回调会把它们继续发出去，泵就会在
+    /// 一条新会话里收到旧会话的残帧 —— 这正是最容易让它「不应答」的情形。
+    func cancelOutgoing() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.outIndex < self.outgoing.count {
+                self.log("cancelOutgoing: 丢弃 \(self.outgoing.count - self.outIndex) 个未发包")
+            }
+            self.outgoing = []
+            self.outIndex = 0
+        }
+    }
+
     // MARK: Internal transmit pump
     private func writeNext() {
         guard let p = peripheral, let ch = uartChar else {

@@ -83,6 +83,11 @@ final class EquilControllerModel: ObservableObject {
     /// 0 = F000/F001，1 = FFE0/FFE1。-1 = 还没连过。
     @Published var channelIndex: Int = -1
 
+    /// 是否已经和这台泵成功跑通过至少一条命令。
+    /// 输注类命令在它为 false 时一律拒绝 —— 协议没验证就发写命令，
+    /// 泵收到半截/错帧后可能进忙态，是用户最怕的「连不上」。
+    @Published var protocolVerified: Bool = false
+
     var channelLabel: String {
         switch channelIndex {
         case 0:  return "F000/F001（AAPS 4.0 路径）"
@@ -686,6 +691,7 @@ final class EquilControllerModel: ObservableObject {
                 self.pairedDevice = self.runner.pairedDevice ?? ""
                 self.pairedPassword = self.runner.pairedPassword ?? ""
                 self.statusLine = "配对：成功"
+                self.protocolVerified = true
                 self.append("✅ 配对成功（enacted=\(enacted)）")
                 self.append("已保存设备=\(self.runner.pairedDevice ?? "?")")
                 self.append("已保存密码=\(self.runner.pairedPassword ?? "?")")
@@ -732,6 +738,8 @@ final class EquilControllerModel: ObservableObject {
     ///   - extendedMinutes: 非 nil = 方波，值为时长（分钟）。
     func sendBolus(units inputUnits: Double? = nil, extendedMinutes: Int? = nil) {
         guard !busy else { return }
+        guard requireProtocol("输注类命令") else { return }
+
         guard !pairedDevice.isEmpty, !pairedPassword.isEmpty else {
             append("⚠️ 请先配对（未保存设备/密码）")
             return
@@ -1046,6 +1054,7 @@ final class EquilControllerModel: ObservableObject {
     }
 
     func startPrime() {
+        guard requireProtocol("输注类命令") else { return }
         guard !busy else { return }
         guard !pairedDevice.isEmpty, !pairedPassword.isEmpty else {
             append("⚠️ 请先配对（未保存设备/密码）")
@@ -1914,6 +1923,7 @@ final class EquilControllerModel: ObservableObject {
         tempBasalSetAt = nil
         tempBasalPendingVerify = false
         stopTempBasalTicker()
+        protocolVerified = false
         pumpHistory = []
         pumpHistoryMessage = ""
         pumpHistoryNewestIndex = 0
@@ -2101,6 +2111,7 @@ final class EquilControllerModel: ObservableObject {
     /// 写入基础率方案（CmdBasalSet）。hourlyRates 必须是 0 点起 24 个整点的 U/h。
     /// 泵按 0.0125 U/h 步进取整，所以「设定值」与「实际」可能差一档，写入后建议读回。
     func setBasal(hourlyRates: [Double]) {
+        guard requireProtocol("输注类命令") else { return }
         guard !busy else { return }
         guard isPaired else {
             append("⚠️ 请先配对（未保存设备/密码）")
@@ -2178,6 +2189,7 @@ final class EquilControllerModel: ObservableObject {
 
     /// 设置临时基础率（速率 U/h + 时长分钟）。
     func setTempBasal() {
+        guard requireProtocol("输注类命令") else { return }
         guard !busy else { return }
         guard !pairedDevice.isEmpty, !pairedPassword.isEmpty else {
             append("⚠️ 请先配对（未保存设备/密码）")
@@ -2614,11 +2626,23 @@ final class EquilControllerModel: ObservableObject {
 
     // MARK: Helpers
     /// 每次命令结束时统计成败。成功清零，连续 3 次失败进入冷却。
+    /// 输注类命令的统一前置闸：协议没通过一次完整往返，就不许发写命令。
+    @discardableResult
+    private func requireProtocol(_ what: String) -> Bool {
+        guard protocolVerified else {
+            append("⛔ \(what)：还没和泵成功往返过一次。先点「刷新」读一次状态，成功后才放开输注类命令")
+            statusLine = "未验证通信 — 先刷新"
+            return false
+        }
+        return true
+    }
+
     private func noteOutcome(_ outcome: EquilCommandRunner.Outcome, kind: String) {
         switch outcome {
         case .success:
             consecutiveFailures = 0
             cooldownUntil = nil
+            protocolVerified = true
         case .failure:
             consecutiveFailures += 1
             if consecutiveFailures >= 3 {

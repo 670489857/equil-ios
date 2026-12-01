@@ -25,6 +25,10 @@ final class EquilCommandRunner {
 
     private let ble: EquilBLEManager
     private var command: EquilCommandDriving?
+    /// 同一时刻只允许一条命令在飞。并发会让两条命令共用同一个 BLE 连接与会话，
+    /// 后一条覆盖前一条的 completion（前一条永远收不到结果），而前一条已经发出的
+    /// 半截帧会让泵的索引/会话状态对不上 —— 这是把泵搞进「连不上」的一种方式。
+    private(set) var isRunning = false
     private var completion: ((Outcome) -> Void)?
     private var finished = false
     private var timeoutWork: DispatchWorkItem?
@@ -141,6 +145,12 @@ final class EquilCommandRunner {
              resetState: Bool = true,
              reuseSession: Bool = false,
              completion: @escaping (Outcome) -> Void) {
+        if isRunning {
+            log("拒绝并发命令：上一条（\(command?.label ?? "?")）还没结束")
+            completion(.failure("另一条命令正在执行，本次已拒绝（避免两条命令抢同一条会话）"))
+            return
+        }
+        isRunning = true
         if resetState {
             EquilBaseCmd.resetState()       // reqIndex/pumpReqIndex/rspIndex → kezdőérték
             // 全新会话：旧的凭据属于上一轮 GATT，必须丢掉，否则会被误用。
@@ -256,6 +266,7 @@ final class EquilCommandRunner {
     private func finish(_ outcome: Outcome) {
         guard !finished else { return }
         finished = true
+        isRunning = false
         timeoutWork?.cancel()
         timeoutWork = nil
         // 会话凭据只在成功时保留：失败/超时说明泵那边状态未知，

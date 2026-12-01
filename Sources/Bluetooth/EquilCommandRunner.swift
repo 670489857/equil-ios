@@ -146,7 +146,7 @@ final class EquilCommandRunner {
              reuseSession: Bool = false,
              completion: @escaping (Outcome) -> Void) {
         if isRunning {
-            log("拒绝并发命令：上一条（\(command?.label ?? "?")）还没结束")
+            log("拒绝并发命令：上一条还没结束")
             completion(.failure("另一条命令正在执行，本次已拒绝（避免两条命令抢同一条会话）"))
             return
         }

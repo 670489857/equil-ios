@@ -143,7 +143,7 @@ struct WizardView: View {
         Binding(
             get: { model.pairPassword },
             set: { newValue in
-                let clean = EquilControllerModel.normalizeDigits(newValue, length: 6)
+                let clean = EquilControllerModel.normalizePassword(newValue, length: 6)
                 guard clean != model.pairPassword else { return }
                 model.pairPassword = clean
                 model.persistIdentity()
@@ -389,13 +389,13 @@ struct WizardView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("泵密码（6 位数字）").font(.caption).foregroundStyle(.secondary)
+                    Text("泵密码").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(model.pairPassword.count)/6")
+                    Text("\(model.pairPassword.count) 位 · \(model.pairPasswordIsSDKStyle ? "羽包 SDK" : (model.pairPassword.count == 4 ? "AAPS 4.0" : "待定"))")
                         .font(.caption2).monospacedDigit()
                         .foregroundStyle(model.pairPasswordValid ? .green : .secondary)
                 }
-                TextField("6 位数字，例如 123456", text: passwordBinding)
+                TextField("4 位或 6 位，按泵上的密码填", text: passwordBinding)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .textInputAutocapitalization(.characters)
@@ -403,7 +403,7 @@ struct WizardView: View {
                     .disabled(model.pairingState == .running)
             }
 
-            Text("羽包 SDK 要求泵密码为 6 位数字（不能是 000000）。若泵已经在羽包 App 里绑过，这里填的就是那时设的密码。")
+            Text("密码位数决定走哪套协议：4 位（0-9A-F）走 AAPS 4.0，6 位数字走羽包厂商 SDK（不能是 000000）。5.3 固件的泵通常是 4 位。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

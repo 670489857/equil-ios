@@ -793,7 +793,7 @@ final class EquilControllerModel: ObservableObject {
                     self.append("❌ SDK 配对失败：\(err.localizedDescription)")
                     self.consecutiveFailures += 1
                     if self.consecutiveFailures >= 2 {
-                        self.cooldownUntil = Date().addingTimeInterval(self.failureCooldown)
+                        self.cooldownUntil = Date().addingTimeInterval(Self.failureCooldown)
                     }
                 }
             }

@@ -123,7 +123,7 @@ enum EquilSDK {
         var sourcePort: UInt8 = 0
         var targetPort: UInt8 = 0
         var operation: UInt8
-        var sequence: UInt8
+        var sequence: UInt8 = 0
         var data: [UInt8]
 
         /// operation 常量（来自 EntityMessage）

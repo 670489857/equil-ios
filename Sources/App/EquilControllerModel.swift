@@ -266,20 +266,11 @@ final class EquilControllerModel: ObservableObject {
     //  SN 不再由用户输入，所以没有「SN 格式对不对」这回事了；
     //  它是从广播名解析出来的，解析不出就是 nil，由扫描页提示。
     //
-    //  两代泵的密码长度不一样，不能一刀切：
-    //  - 6 位数字 → 羽包厂商 SDK 那一代（EquilPlugin 里「设定有效6位数」）；
-    //  - 4 位（0-9A-F）→ AAPS 4.0 那一代（CmdPair 的 4 位 hex）。
-    //  所以这里两条都放行，由长度决定走哪套协议。
+    //  只走羽包厂商 SDK：密码必须是 6 位数字，且不能是 6 个 0
+    //  （EquilPlugin.connect 里两条硬校验：「设定有效6位数」「不可以将密码设置成6个0」）。
     var pairPasswordValid: Bool {
-        if pairPassword.range(of: "^[0-9]{6}$", options: .regularExpression) != nil {
-            return pairPassword != "000000"
-        }
-        return pairPassword.range(of: "^[0-9A-Fa-f]{4}$", options: .regularExpression) != nil
-    }
-
-    /// 4 位 → AAPS 4.0；6 位 → 羽包 SDK。
-    var pairPasswordIsSDKStyle: Bool {
         pairPassword.range(of: "^[0-9]{6}$", options: .regularExpression) != nil
+            && pairPassword != "000000"
     }
 
     // MARK: Stored pairing result (device/password negotiated during pairing)
@@ -495,9 +486,9 @@ final class EquilControllerModel: ObservableObject {
         return String(hex.prefix(length))
     }
 
-    /// 密码输入：允许 0-9A-F，最多 6 位。4 位（含 A-F）给 AAPS 那代，6 位纯数字给羽包 SDK 那代。
+    /// 羽包 SDK 的密码只收数字，6 位。
     nonisolated static func normalizePassword(_ raw: String, length: Int = 6) -> String {
-        String(raw.uppercased().filter { "0123456789ABCDEF".contains($0) }.prefix(length))
+        String(raw.filter { "0123456789".contains($0) }.prefix(length))
     }
 
     // MARK: - 泵侧参数（CmdAlarmSet + CmdSettingSet）
@@ -686,9 +677,7 @@ final class EquilControllerModel: ObservableObject {
             statusLine = "密码无效（需 6 位数字）"
             return
         }
-        // 只有 6 位数字才走羽包 SDK；4 位密码属于 AAPS 4.0 那一代，硬套 SDK 的
-        // setModel 流程写不进去，反而会白等一轮超时。
-        if useSDKProtocol && pairPasswordIsSDKStyle {
+        if useSDKProtocol {
             startSDKPairing(dev: dev)
             return
         }

@@ -143,7 +143,7 @@ struct WizardView: View {
         Binding(
             get: { model.pairPassword },
             set: { newValue in
-                let clean = EquilControllerModel.normalizeHex(newValue, length: 4)
+                let clean = EquilControllerModel.normalizeDigits(newValue, length: 6)
                 guard clean != model.pairPassword else { return }
                 model.pairPassword = clean
                 model.persistIdentity()
@@ -389,13 +389,13 @@ struct WizardView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("配对密码（可选）").font(.caption).foregroundStyle(.secondary)
+                    Text("泵密码（6 位数字）").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text(model.pairPassword.isEmpty ? "可选" : "\(model.pairPassword.count)/4")
+                    Text("\(model.pairPassword.count)/6")
                         .font(.caption2).monospacedDigit()
                         .foregroundStyle(model.pairPasswordValid ? .green : .secondary)
                 }
-                TextField("4 位，可留空", text: passwordBinding)
+                TextField("6 位数字，例如 123456", text: passwordBinding)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .textInputAutocapitalization(.characters)
@@ -403,7 +403,7 @@ struct WizardView: View {
                     .disabled(model.pairingState == .running)
             }
 
-            Text("配对密码是可选的：给泵设一个 4 位密码（只能取 0-9 与 A-F），以后解绑这台泵也要用它，请记牢。")
+            Text("羽包 SDK 要求泵密码为 6 位数字（不能是 000000）。若泵已经在羽包 App 里绑过，这里填的就是那时设的密码。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

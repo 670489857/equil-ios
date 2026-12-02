@@ -100,8 +100,8 @@ final class EquilControllerModel: ObservableObject {
     /// （`Equil - A1B2C3` → `A1B2C3`），或用上次配对保存的值。
     /// 仍要留在 @Published 里，因为它参与排气阻力档位判断和审计日志。
     @Published var serialNumber: String = ""
-    /// 4 位十六进制配对密码（可留空）。用户自定、配对时写进泵，解绑时还要用；
-    /// 泵身标签上没有密码，别让人去翻标签。
+    /// 泵密码：羽包那套厂商 SDK 要求 **6 位数字**（源里写死「设定有效6位数」
+    /// 「不可以将密码设置成6个0」），配对时写进泵的 `model` 字段，读取/校验都靠它。
     @Published var pairPassword: String = ""
     @Published var maxBolus: String = "25"            // 单次大剂量上限（U）
     @Published var maxBasal: String = "15"            // 基础率上限（U/h）
@@ -266,10 +266,10 @@ final class EquilControllerModel: ObservableObject {
     //  SN 不再由用户输入，所以没有「SN 格式对不对」这回事了；
     //  它是从广播名解析出来的，解析不出就是 nil，由扫描页提示。
     //
-    //  密码是**可选**的（AAPS 4.0 PasswordStep：isPasswordValid = isEmpty || 4位HEX）。
-    //  它由用户自定、配对时写进泵，将来解绑也要用；泵身标签上没有这个东西。
+    //  羽包 SDK 的规则：必须 6 位数字，且不能是 6 个 0（EquilPlugin.connect 里两条硬校验）。
     var pairPasswordValid: Bool {
-        pairPassword.isEmpty || pairPassword.range(of: "^[0-9A-Fa-f]{4}$", options: .regularExpression) != nil
+        pairPassword.range(of: "^[0-9]{6}$", options: .regularExpression) != nil
+            && pairPassword != "000000"
     }
 
     // MARK: Stored pairing result (device/password negotiated during pairing)
@@ -296,6 +296,10 @@ final class EquilControllerModel: ObservableObject {
     @Published var filteredOut: Int = 0
     /// 诊断开关：列出附近全部 BLE 设备（默认关闭，只显示 Equil）。
     @Published var showAllDevices: Bool = false
+    /// 协议模式：true = 羽包厂商 SDK（6 位数字密码、2D/2F 帧、queryDevice/setModel）；
+    /// false = AAPS 4.0 重写层（4 位 hex、16 字节分包），只留作回退。
+    @Published var useSDKProtocol: Bool = true
+    private var sdkSession: EquilSDKSession?
 
     // MARK: 选中设备（用户在扫描列表里点的那一台）
     //
@@ -481,6 +485,11 @@ final class EquilControllerModel: ObservableObject {
         return String(hex.prefix(length))
     }
 
+    /// 羽包 SDK 的密码只收数字，6 位。
+    nonisolated static func normalizeDigits(_ raw: String, length: Int) -> String {
+        String(raw.filter { "0123456789".contains($0) }.prefix(length))
+    }
+
     // MARK: - 泵侧参数（CmdAlarmSet + CmdSettingSet）
     //
     //  与 SafetyGuard 分开：SafetyGuard 是 App 自己的闸门，掉电即失效；
@@ -663,8 +672,12 @@ final class EquilControllerModel: ObservableObject {
             return
         }
         guard pairPasswordValid else {
-            append("⚠️ 密码无效（留空，或 4 位十六进制如 0000）")
-            statusLine = "密码无效"
+            append("⚠️ 密码无效：羽包 SDK 要求 6 位数字（且不能是 000000）")
+            statusLine = "密码无效（需 6 位数字）"
+            return
+        }
+        if useSDKProtocol {
+            startSDKPairing(dev: dev)
             return
         }
         // 已配对时直接重配 = 用新密钥覆盖本机，而泵里可能还认旧的。
@@ -738,6 +751,51 @@ final class EquilControllerModel: ObservableObject {
                 self.persistFirmware(fw)
                 let s = self.firmwareSupport
                 self.append("🧩 泵固件版本：\(fw) —— \(s.ok ? "支持" : "不支持（\(s.text)）")")
+            }
+        }
+    }
+
+    /// 羽包厂商 SDK 的配对：连接 → queryDevice 读 model → model==0 就 setModel 写入，
+    /// model==输入 就视为已绑定，不等就报「密码有误」。只碰密码这一个字段。
+    private func startSDKPairing(dev: DiscoveredDevice) {
+        busy = true
+        pairingState = .running
+        statusLine = "配对进行中（羽包 SDK）"
+        append("=== 羽包 SDK 配对开始（设备=\(dev.name)，SN=\(dev.serial ?? "未解析")，密码=\(pairPassword)）===")
+        append("协议：2D 2D 帧 + 12 字节头 + CRC16(Modbus)，通道优先 F000/F001，其次 FFE0/FFE1")
+
+        let session = EquilSDKSession(ble: ble) { [weak self] line in
+            Task { @MainActor in self?.append(line) }
+        }
+        sdkSession = session
+
+        let target = peripheralCache[dev.id]
+        session.start(serial: dev.serial ?? "", password: pairPassword,
+                      target: target, timeout: 25) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.busy = false
+                self.sdkSession = nil
+                switch result {
+                case .success(let note):
+                    self.pairingState = .paired
+                    self.pairedDevice = dev.id
+                    self.pairedPassword = self.pairPassword
+                    if let sn = dev.serial { self.serialNumber = sn }
+                    self.protocolVerified = true
+                    self.statusLine = "配对：成功（SDK）"
+                    self.append("✅ \(note)")
+                    self.persistIdentity()
+                    self.activateWatchdogAfterPairing()
+                case .failure(let err):
+                    self.pairingState = .failed(err.localizedDescription)
+                    self.statusLine = "配对：失败 — SDK"
+                    self.append("❌ SDK 配对失败：\(err.localizedDescription)")
+                    self.consecutiveFailures += 1
+                    if self.consecutiveFailures >= 2 {
+                        self.cooldownUntil = Date().addingTimeInterval(self.failureCooldown)
+                    }
+                }
             }
         }
     }
